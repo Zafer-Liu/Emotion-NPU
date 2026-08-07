@@ -147,6 +147,9 @@ class IntelNPUConfig:
     device: str = "NPU"
     performance_hint: str = "LATENCY"
 
+    # INT8 量化
+    quantize: bool = True
+
 
 # ============================================================
 # 全局配置实例

@@ -19,6 +19,7 @@ Emotion-NPU/
 ├── prepare_data.py        # FER2013 数据准备
 ├── train.py               # YOLOv8s-cls 微调训练
 ├── export_onnx.py         # ONNX 导出
+├── start.bat              # 一键启动
 ├── convert/
 │   └── convert_intel_npu.py  # ONNX → OpenVINO IR + INT8 量化
 ├── inference/
@@ -28,12 +29,14 @@ Emotion-NPU/
 │   └── vision.py          # YuNet 人脸检测 + 图像预处理
 ├── webapp/
 │   ├── app.py             # Flask 实时表情识别服务
-│   └── index.html         # 摄像头前端页面
+│   └── index.html         # 摄像头前端页面 (NPU 自动检测)
 ├── models/
-│   ├── emotion.onnx       # ONNX 模型 (19.4 MB)
 │   ├── emotion.pt         # PyTorch 权重 (9.8 MB)
-│   └── onnx/
-│       └── emotion.onnx   # 推理用 ONNX
+│   ├── onnx/
+│   │   └── emotion.onnx   # ONNX 模型 (19.4 MB)
+│   └── intel_npu/
+│       ├── emotion.xml    # OpenVINO IR (118 KB)
+│       └── emotion.bin    # IR 权重 (9.7 MB)
 └── matpool/               # 云端训练脚本
 ```
 
@@ -60,13 +63,22 @@ pip install onnxruntime opencv-python flask numpy
 pip install openvino nncf
 ```
 
-### 生成 Intel NPU IR 模型 (可选, 提升性能)
+### 生成 Intel NPU IR 模型
+
+IR 模型已预生成在 `models/intel_npu/` (emotion.xml + emotion.bin, 9.7MB)。
+如需重新生成:
 
 ```bash
 python convert/convert_intel_npu.py --onnx models/onnx/emotion.onnx
+# INT8 量化 (需要 nncf):
+python convert/convert_intel_npu.py --onnx models/onnx/emotion.onnx --quantize
 ```
 
-### 命令行推理
+跳过量化 (遇到 NNCF 编码问题时):
+
+```bash
+python convert/convert_intel_npu.py --onnx models/onnx/emotion.onnx --no-quantize
+```
 
 ### 命令行推理
 

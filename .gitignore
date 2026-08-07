@@ -1,0 +1,39 @@
+# Emotion-NPU
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+
+# 模型与权重
+models/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+
+# 数据集 / 缓存
+data/
+.cache/
+logs/
+results/
+runs/
+
+# 临时文件
+_*.py
+*.tmp
+*.log
+*.zip
+*.tar.gz
+
+# 敏感配置
+matpool/matpool_config.json
+.env
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

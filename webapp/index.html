@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>表情识别 · NPU 实时检测</title>
+<style>
+  :root { --bg:#0f1420; --panel:#182033; --acc:#f5a623; --txt:#e6ecf5; --sub:#8b97ad; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+         background: var(--bg); color: var(--txt); min-height: 100vh; padding: 20px; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .sub { color: var(--sub); font-size: 13px; margin-bottom: 16px; }
+  .wrap { display: flex; gap: 16px; flex-wrap: wrap; }
+  .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden;
+           width: 640px; max-width: 100%; aspect-ratio: 4/3; }
+  video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+  #overlay { pointer-events: none; }
+  .side { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--panel); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 14px; color: var(--sub); font-weight: 600; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  select, button { background: #223052; color: var(--txt); border: 1px solid #2f3d5e;
+                   border-radius: 8px; padding: 8px 12px; font-size: 14px; cursor: pointer; }
+  button.primary { background: var(--acc); color: #1a0e00; border: none; font-weight: 700; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .stat { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0;
+          border-bottom: 1px solid #232d45; }
+  .stat b { color: var(--acc); }
+  .emotion-now { font-size: 32px; text-align: center; padding: 12px 0; }
+  .emotion-now .emoji { font-size: 42px; }
+  .emotion-now .label { font-size: 18px; font-weight: 700; color: var(--acc); }
+  .emotion-now small { display: block; font-size: 12px; color: var(--sub); margin-top: 4px; }
+  .prob-bar { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 12px; }
+  .prob-bar .name { width: 50px; text-align: right; color: var(--sub); }
+  .prob-bar .bar { flex: 1; height: 14px; background: #1e2942; border-radius: 4px; overflow: hidden; }
+  .prob-bar .fill { height: 100%; background: var(--acc); transition: width .3s; border-radius: 4px; }
+  .prob-bar .val { width: 40px; color: var(--txt); }
+</style>
+</head>
+<body>
+  <h1>表情识别 · NPU 实时检测</h1>
+  <div class="sub">摄像头取帧 → 人脸检测 → YOLOv8-cls 分类 → 7 种表情识别 (Intel NPU / CPU)</div>
+
+  <div class="wrap">
+    <div class="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="side">
+      <div class="card">
+        <h2>控制</h2>
+        <div class="row">
+          <label>设备</label>
+          <select id="device"></select>
+          <span id="deviceBadge" style="display:inline-block;padding:2px 8px;border-radius:6px;background:#1e2942;border:1px solid #2f3d5e;font-size:12px;">检测中...</span>
+        </div>
+        <div class="row">
+          <button id="startBtn" class="primary">开启摄像头</button>
+          <button id="stopBtn" disabled>停止</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>当前表情</h2>
+        <div class="emotion-now" id="emotionNow">
+          <div class="emoji">😐</div>
+          <div class="label">等待检测</div>
+          <small>开启摄像头后自动识别</small>
+        </div>
+        <div class="stat"><span>推理延迟</span><b id="latency">— ms</b></div>
+        <div class="stat"><span>人脸数</span><b id="faceCount">0</b></div>
+        <div class="stat"><span>设备</span><b id="curDevice">—</b></div>
+      </div>
+
+      <div class="card">
+        <h2>概率分布</h2>
+        <div id="probBars"></div>
+      </div>
+
+      <div class="card">
+        <h2>说明</h2>
+        <div style="font-size:12px; color:var(--sub); line-height:1.8;">
+          <b>模型</b>: YOLOv8s-cls · 7 类表情<br>
+          <b>训练数据</b>: FER2013 · 35,887 张人脸<br>
+          <b>输入</b>: 224×224 · <b>输出</b>: 7 类概率<br>
+          <b>类别</b>: 愤怒 · 厌恶 · 恐惧 · 高兴 · 中性 · 悲伤 · 惊讶
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const EMOTIONS = {
+  angry: {zh: "愤怒", emoji: "😠"},
+  disgust: {zh: "厌恶", emoji: "🤢"},
+  fear: {zh: "恐惧", emoji: "😨"},
+  happy: {zh: "高兴", emoji: "😊"},
+  neutral: {zh: "中性", emoji: "😐"},
+  sad: {zh: "悲伤", emoji: "😢"},
+  surprise: {zh: "惊讶", emoji: "😲"},
+};
+
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const deviceSel = document.getElementById('device');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+
+let stream = null, running = false, inFlight = false, lastSent = 0;
+const MIN_INTERVAL = 150;
+const grab = document.createElement('canvas');
+const gctx = grab.getContext('2d');
+
+// 初始化概率条
+function initProbBars() {
+  const container = document.getElementById('probBars');
+  Object.entries(EMOTIONS).forEach(([key, {zh}]) => {
+    container.innerHTML += `
+      <div class="prob-bar">
+        <span class="name">${zh}</span>
+        <div class="bar"><div class="fill" id="bar_${key}" style="width:0%"></div></div>
+        <span class="val" id="val_${key}">0%</span>
+      </div>`;
+  });
+}
+
+async function loadDevices() {
+  try {
+    const r = await fetch('/api/devices');
+    const d = await r.json();
+    deviceSel.innerHTML = '';
+    const devices = d.devices || ['CPU'];
+    devices.forEach(dev => {
+      const o = document.createElement('option');
+      o.value = dev; o.textContent = dev;
+      deviceSel.appendChild(o);
+    });
+    // Auto-detect NPU and show status
+    const badge = document.getElementById('deviceBadge');
+    if (devices.includes('NPU')) {
+      deviceSel.value = 'NPU';
+      badge.textContent = '✓ 检测到 NPU';
+      badge.style.cssText = 'display:inline-block;padding:2px 8px;border-radius:6px;background:#0a3;border:1px solid #0c5;color:#fff;font-size:12px;';
+    } else {
+      deviceSel.value = 'CPU';
+      badge.textContent = 'CPU 模式';
+      badge.style.cssText = 'display:inline-block;padding:2px 8px;border-radius:6px;background:#1e2942;border:1px solid #f5a623;color:#f5a623;font-size:12px;';
+    }
+  } catch(e) {
+    deviceSel.innerHTML = '<option value="CPU">CPU</option>';
+    const badge = document.getElementById('deviceBadge');
+    badge.textContent = 'CPU 模式';
+    badge.style.cssText = 'display:inline-block;padding:2px 8px;border-radius:6px;background:#1e2942;border:1px solid #f5a623;color:#f5a623;font-size:12px;';
+  }
+}
+
+async function start() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+    video.srcObject = stream;
+    await video.play();
+    overlay.width = grab.width = video.videoWidth || 640;
+    overlay.height = grab.height = video.videoHeight || 480;
+    running = true;
+    startBtn.disabled = true; stopBtn.disabled = false;
+    requestAnimationFrame(loop);
+  } catch(e) { alert('无法访问摄像头: ' + e.message); }
+}
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  startBtn.disabled = false; stopBtn.disabled = true;
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+}
+
+function loop(ts) {
+  if (!running) return;
+  if (!inFlight && ts - lastSent >= MIN_INTERVAL) { lastSent = ts; sendFrame(); }
+  requestAnimationFrame(loop);
+}
+
+function sendFrame() {
+  gctx.drawImage(video, 0, 0, grab.width, grab.height);
+  grab.toBlob(async (blob) => {
+    if (!blob) return;
+    inFlight = true;
+    const fd = new FormData();
+    fd.append('frame', blob, 'f.jpg');
+    fd.append('device', deviceSel.value);
+    try {
+      const r = await fetch('/api/detect', {method:'POST', body:fd});
+      const d = await r.json();
+      if (!d.error) render(d);
+    } catch(e) {}
+    finally { inFlight = false; }
+  }, 'image/jpeg', 0.75);
+}
+
+function render(d) {
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  const faces = d.faces || [];
+
+  // 画人脸框
+  faces.forEach(f => {
+    const [x1, y1, x2, y2] = f.box;
+    octx.strokeStyle = '#f5a623'; octx.lineWidth = 3;
+    octx.strokeRect(x1, y1, x2-x1, y2-y1);
+    const info = EMOTIONS[f.label] || {zh: f.label, emoji: ''};
+    const text = `${info.emoji} ${info.zh} ${(f.confidence*100).toFixed(0)}%`;
+    octx.font = '15px "Microsoft YaHei", sans-serif';
+    const tw = octx.measureText(text).width + 10;
+    octx.fillStyle = 'rgba(245,166,35,0.85)';
+    octx.fillRect(x1, y1-24, tw, 24);
+    octx.fillStyle = '#1a0e00';
+    octx.fillText(text, x1+5, y1-7);
+  });
+
+  document.getElementById('latency').textContent = (d.infer_ms??'—') + ' ms';
+  document.getElementById('faceCount').textContent = faces.length;
+  document.getElementById('curDevice').textContent = d.device || '—';
+
+  if (faces.length > 0) {
+    const top = faces[0];
+    const info = EMOTIONS[top.label] || {zh: top.label, emoji: '❓'};
+    document.getElementById('emotionNow').innerHTML =
+      `<div class="emoji">${info.emoji}</div><div class="label">${info.zh}</div><small>${top.label} · ${(top.confidence*100).toFixed(1)}%</small>`;
+    // 更新概率条
+    if (top.probs) {
+      Object.entries(top.probs).forEach(([k, v]) => {
+        const bar = document.getElementById('bar_' + k);
+        const val = document.getElementById('val_' + k);
+        if (bar) { bar.style.width = (v*100)+'%'; }
+        if (val) { val.textContent = (v*100).toFixed(0)+'%'; }
+      });
+    }
+  } else {
+    document.getElementById('emotionNow').innerHTML =
+      '<div class="emoji">😐</div><div class="label">未检测到人脸</div>';
+  }
+}
+
+startBtn.addEventListener('click', start);
+stopBtn.addEventListener('click', stop);
+initProbBars();
+loadDevices();
+</script>
+</body>
+</html>
